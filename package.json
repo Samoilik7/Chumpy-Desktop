@@ -5,6 +5,10 @@
   "description": "Chumpy for PC — Xray client for VLESS and friends, in Material 3 Expressive",
   "main": "main.js",
   "license": "MIT",
+  "author": {
+  "name": "Samoilik7",
+  "email": "samoilika7@gmail.com"
+},
   "scripts": {
     "start": "electron .",
     "fetch-core": "node scripts/fetch-xray.js",
