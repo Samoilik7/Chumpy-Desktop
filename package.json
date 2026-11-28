@@ -1,0 +1,92 @@
+{
+  "name": "chumpy-desktop",
+  "productName": "Chumpy",
+  "version": "0.2.0",
+  "description": "Chumpy for PC — Xray client for VLESS and friends, in Material 3 Expressive",
+  "main": "main.js",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "fetch-core": "node scripts/fetch-xray.js",
+    "test": "node --test test/core.test.js",
+    "dist": "npm run fetch-core && electron-builder"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.0.0"
+  },
+  "build": {
+    "appId": "slop.miho.chumpy.desktop",
+    "productName": "Chumpy",
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/core",
+        "to": "core"
+      },
+      {
+        "from": "resources",
+        "to": "geo",
+        "filter": [
+          "*.dat"
+        ]
+      }
+    ],
+    "protocols": [
+      {
+        "name": "Chumpy",
+        "schemes": [
+          "chumpy"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "requestedExecutionLevel": "asInvoker"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Network",
+      "artifactName": "Chumpy-${version}.${ext}"
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.utilities",
+      "artifactName": "Chumpy-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "Chumpy-Setup-${version}.${ext}"
+    },
+    "directories": {
+      "buildResources": "resources"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "Samoilik7",
+      "repo": "Chumpy-Desktop"
+    },
+    "portable": {
+      "artifactName": "Chumpy-Portable-${version}.${ext}"
+    }
+  },
+  "homepage": "https://github.com/Samoilik7/Chumpy-Desktop",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Samoilik7/Chumpy-Desktop.git"
+  }
+}

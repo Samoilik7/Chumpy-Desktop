@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' file: data: https:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chumpy</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="wall"><div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div><div class="wall-img"></div><div class="wall-dim"></div></div>
+  <div id="titlebar"><div class="brand"><svg viewBox="0 0 24 24" width="18" height="18"><use href="#i-chumpy-mark"/></svg><span>Chumpy</span></div><button id="cmdk" class="kbd-btn" title="Ctrl+K"><svg width="16" height="16"><use href="#i-search"/></svg><span data-i="palette_hint">Search & actions</span><kbd>Ctrl K</kbd></button></div>
+  <div id="app">
+    <nav id="rail"></nav>
+    <main id="view"></main>
+  </div>
+  <div id="drop"><div><svg width="40" height="40"><use href="#i-download"/></svg><p data-i="drop_hint">Drop a link, subscription or file</p></div></div>
+  <div id="toasts"></div>
+  <div id="modal-root"></div>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs id="icons"></defs></svg>
+  <script src="i18n.js"></script>
+  <script src="icons.js"></script>
+  <script src="mock.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
