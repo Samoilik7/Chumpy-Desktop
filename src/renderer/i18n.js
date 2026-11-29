@@ -104,3 +104,23 @@ Object.assign(I18N.ru, {
   upd_installer: 'Установщик запущен — Chumpy закроется', upd_folder: 'Скачано — файл лежит в папке', upd_page: 'Открыта страница релиза', upd_check: 'Проверить обновления', upd_latest: 'У вас последняя версия',
   upd_auto: 'Проверять обновления при запуске', upd_auto_d: 'Фоном; перед установкой всегда спрашивает', open_gh: 'Исходный код на GitHub',
 });
+
+Object.assign(I18N.en, {
+  auto_interval: 'Check the current server every', auto_mem_check: 'Re-checking a remembered server {d}/{t}…', auto_checking: 'Checking services… {d}/{t}',
+  auto_rescan: 'Full rescan', auto_forget: 'Forget', auto_mem: 'Remembered: {n} servers · best: {top} · saved {ago} ago', auto_mem_none: 'Nothing remembered yet — the first connection scans everything once and saves the best {n}.', auto_mem_stale: 'The service list changed — the next connection scans again.',
+  auto_top: 'Check the best by ping', auto_services: 'Services that must open', auto_services_d: 'The best servers are tried against these. Availability counts first, speed second.',
+  auto_picked_scan: 'Picked {n}: {ok}/{t} services · {ms} ms', auto_picked_mem: 'Kept from memory: {n} (#{r}) · {ok}/{t} services · {ms} ms', countries: 'Countries',
+  uac_declined: 'The Windows permission prompt was declined — Chumpy stays as it is.',
+  apps_need_admin: 'Per-application rules are NOT applied while Chumpy runs without administrator rights: Windows then forbids the core to look up process names (the “Unables to find local process name: Access is denied” log error). Restart as administrator to use them.',
+});
+Object.assign(I18N.ru, {
+  auto_interval: 'Проверять текущий сервер каждые', auto_mem_check: 'Перепроверяю запомненный сервер {d}/{t}…', auto_checking: 'Проверяю сервисы… {d}/{t}',
+  auto_rescan: 'Пересканировать всё', auto_forget: 'Забыть', auto_mem: 'В памяти: серверов {n} · лучший: {top} · сохранено {ago} назад', auto_mem_none: 'В памяти пока пусто — первое подключение один раз проверит всё и сохранит лучшие {n}.', auto_mem_stale: 'Набор сервисов изменился — при следующем подключении будет новое сканирование.',
+  auto_top: 'Проверять лучших по пингу', auto_services: 'Сервисы, которые должны открываться', auto_services_d: 'Лучшие серверы пробуются на этих сервисах. Сначала важна доступность, потом скорость.',
+  auto_picked_scan: 'Выбран {n}: сервисов {ok}/{t} · {ms} мс', auto_picked_mem: 'Оставлен из памяти: {n} (№{r}) · сервисов {ok}/{t} · {ms} мс', countries: 'Страны',
+  uac_declined: 'Запрос Windows на повышение прав отклонён — Chumpy остаётся как есть.',
+  apps_need_admin: 'Правила по приложениям НЕ применяются, пока Chumpy запущен без прав администратора: Windows запрещает ядру узнавать имена процессов (отсюда ошибка «Unables to find local process name: Access is denied» в логах). Перезапустите от администратора, чтобы они заработали.',
+});
+
+Object.assign(I18N.en, { auto_params: 'Parameters' });
+Object.assign(I18N.ru, { auto_params: 'Параметры' });

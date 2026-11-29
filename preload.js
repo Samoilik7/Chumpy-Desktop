@@ -9,7 +9,7 @@ contextBridge.exposeInMainWorld('chumpy', {
   import: call('import'), importClipboard: call('importClipboard'), importFile: call('importFile'),
   addSub: call('addSub'), refreshSub: call('refreshSub'), refreshAll: call('refreshAll'), removeSub: call('removeSub'),
   removeProfile: call('removeProfile'), ping: call('ping'), cancelPing: call('cancelPing'), copyLink: call('copyLink'),
-  setExcluded: call('setExcluded'), autoPickNow: call('autoPickNow'), testService: call('testService'),
+  setExcluded: call('setExcluded'), autoPickNow: call('autoPickNow'), autoForget: call('autoForget'), testService: call('testService'),
   relaunchAdmin: call('relaunchAdmin'), createShortcut: call('createShortcut'), restart: call('restart'),
   checkUpdate: call('checkUpdate'), installUpdate: call('installUpdate'), skipVersion: call('skipVersion'),
   openExternal: call('openExternal'), readClipboard: call('readClipboard'),

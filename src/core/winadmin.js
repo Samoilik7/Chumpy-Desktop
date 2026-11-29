@@ -21,16 +21,29 @@ function launchSpec(app) {
 
 async function isAdmin() {
   if (!win()) return false;
-  try { await run('net', ['session'], { windowsHide: true }); return true; } catch { return false; }
+  try { const { stdout } = await run('whoami', ['/groups'], { windowsHide: true }); return /S-1-16-12288/.test(stdout); } // High integrity = elevated
+  catch { return false; }
 }
 
-/** Quit-and-restart with a UAC prompt. If the user declines UAC the app comes back normally. */
+/**
+ * Start an elevated copy of the app. Resolves once Windows has actually launched it (UAC accepted);
+ * rejects with a readable reason when UAC is declined or the launch fails — so the caller keeps the
+ * current instance alive instead of closing into nothing. The new copy waits for our pid to exit
+ * (see --wait-pid in main.js) before it takes the single-instance lock.
+ */
 function relaunchElevated(app, extraArgs = []) {
   const { exe, args } = launchSpec(app);
-  const all = [...args, ...extraArgs];
-  const list = all.length ? ' -ArgumentList ' + all.map((a) => q(a.includes(' ') ? `"${a}"` : a)).join(',') : '';
-  const script = `Start-Sleep -Milliseconds 1500; try { Start-Process -FilePath ${q(exe)}${list} -Verb RunAs -ErrorAction Stop } catch { Start-Process -FilePath ${q(exe)}${list.replace(/ -Verb RunAs/, '')} }`;
-  spawn('powershell', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-Command', script], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  const all = [...args, ...extraArgs, `--wait-pid=${process.pid}`];
+  const list = all.map((a) => q(a.includes(' ') ? `"${a}"` : a)).join(',');
+  const script = `$ErrorActionPreference='Stop'; try { Start-Process -FilePath ${q(exe)} -ArgumentList ${list} -Verb RunAs; exit 0 } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }`;
+  return new Promise((resolve, reject) => {
+    execFile('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { windowsHide: true, timeout: 180000 }, (err, _out, stderr) => {
+      const msg = String(stderr || '').trim();
+      try { fs.appendFileSync(path.join(app.getPath('userData'), 'elevate.log'), `${new Date().toISOString()} exe=${exe} args=${all.join(' ')} -> ${err ? 'FAIL ' + msg : 'ok'}\n`); } catch { /* log is best effort */ }
+      if (!err) return resolve();
+      reject(new Error(/canceled by the user|отменен|отклонен|1223/i.test(msg) ? 'UAC_DECLINED' : (msg || err.message)));
+    });
+  });
 }
 
 /** Creates .lnk files with the "Run as administrator" flag set (bit 0x20 of byte 0x15 in the link header). */

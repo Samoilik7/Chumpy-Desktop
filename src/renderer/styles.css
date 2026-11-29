@@ -203,3 +203,7 @@ canvas.chart { width: 100%; height: 150px; display: block; }
 :root[data-eco="on"] #wall .blob, :root[data-eco="on"] #wall .wall-img { display: none !important; }
 :root[data-eco="on"] .card, :root[data-eco="on"] .tile, :root[data-eco="on"] .group, :root[data-eco="on"] .test, :root[data-eco="on"] .logbox { background: var(--surface-1); }
 :root[data-eco="on"] .orb-wrap::before { display: none; } :root[data-eco="on"] .kbd-btn { background: var(--surface-2); }
+.collapse { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .3s var(--ease); } .collapse.open { grid-template-rows: 1fr; margin-bottom: 4px; }
+.collapse > .inner { overflow: hidden; min-height: 0; } .collapse .flags { margin: 0; padding: 4px 2px 10px; max-height: 230px; overflow: auto; }
+.btn .f { font-family: 'Twemoji', sans-serif; font-size: 17px; line-height: 1; } .btn .chev-s { display: inline-flex; transition: transform .25s var(--ease); }
+.memline { margin-top: 10px; padding: 10px 14px; border-radius: var(--r-s); background: var(--surface-2); font-size: 12.5px; color: var(--on-surface-v); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; } .memline.warn { background: var(--tertiary-c); color: var(--on-tertiary-c); }

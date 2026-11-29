@@ -15,10 +15,7 @@ const ps = (cmd) => run('powershell', ['-NoProfile', '-NonInteractive', '-Comman
 
 const supported = () => process.platform === 'win32';
 
-async function isAdmin() {
-  if (!supported()) return false;
-  try { await run('net', ['session'], { windowsHide: true }); return true; } catch { return false; }
-}
+const isAdmin = () => require('./winadmin').isAdmin();
 
 /** The physical default route: gateway, interface alias (for sockopt binding). */
 async function defaultRoute() {

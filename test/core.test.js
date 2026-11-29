@@ -106,13 +106,109 @@ test('updater: version compare and asset choice', () => {
   assert.equal(U.pickAsset(assets, { platform: 'darwin', arch: 'arm64' }).name, 'Chumpy-0.3.0-arm64.dmg');
   assert.equal(U.pickAsset(assets, { platform: 'darwin', arch: 'x64' }).name, 'Chumpy-0.3.0.dmg');
 });
-test('auto select: skips excluded/dead, prefers best real delay, avoids flapping', async () => {
-  const mk = (id, tcp, real) => ({ id, server: id, port: 1, _tcp: tcp, _real: real });
-  const mgr = { hasCore: () => true, tcpPing: async (h) => profiles.find((p) => p.id === h)._tcp, realDelay: async (p) => p._real };
-  const profiles = [mk('a', 20, 900), mk('b', 30, 200), mk('c', -1, 50), mk('d', 40, -1)];
-  const best = await A.pickBest(profiles, mgr, {});
-  assert.equal(best.profile.id, 'b');                                  // c is dead, a is fast by TCP but slow in the tunnel
-  assert.equal((await A.pickBest(profiles, mgr, { skipId: 'b' })).profile.id, 'a');
-  assert.equal(await A.pickBest([], mgr, {}), null);
-  assert.equal(A.worthSwitching(200, 190), false); assert.equal(A.worthSwitching(300, 100), true); assert.equal(A.worthSwitching(-1, 500), true);
+
+// ---- auto select + long-term memory, against fake SOCKS5 servers that block chosen "services" ----------
+function socksDeny(deny) {
+  return net.createServer((c) => {
+    c.once('data', () => {
+      c.write(Buffer.from([5, 0]));
+      c.once('data', (d) => {
+        const hl = d[4], port = d.readUInt16BE(5 + hl);
+        if (deny.has(port)) return c.end(Buffer.from([5, 2, 0, 1, 0, 0, 0, 0, 0, 0]));
+        const up = net.connect(port, '127.0.0.1', () => { c.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0])); c.pipe(up); up.pipe(c); });
+        up.on('error', () => c.end());
+      });
+    });
+    c.on('error', () => {});
+  });
+}
+async function harness() {
+  const wa = http.createServer((_q, r) => r.end('a')), wb = http.createServer((_q, r) => r.end('b'));
+  const pa = await listen(wa), pb = await listen(wb);
+  const urls = [`http://localhost:${pa}/`, `http://localhost:${pb}/`];
+  const stats = { tcp: [], cores: [] };
+  const mgr = {
+    profiles: [],
+    hasCore: () => true,
+    tcpPing: async (host) => { stats.tcp.push(host); return mgr.profiles.find((p) => p.server === host)._tcp; },
+    withCore: async (p, fn) => { const srv = socksDeny(new Set((p._deny || []).map((i) => [pa, pb][i]))); const port = await listen(srv); stats.cores.push(p.id); try { return await fn(port); } finally { srv.close(); } },
+    realDelay: async () => 100,
+  };
+  const mk = (id, tcp, deny = []) => { const p = { id, server: id, port: 443, remarks: id.toUpperCase(), _tcp: tcp, _deny: deny }; mgr.profiles.push(p); return p; };
+  return { mgr, urls, stats, mk, close: () => { wa.close(); wb.close(); } };
+}
+
+test('auto select: availability beats raw ping; dead servers and skipped ids are ignored', async () => {
+  const h = await harness();
+  h.mk('a', 20, [1]); h.mk('b', 60); h.mk('c', -1); h.mk('d', 30, [0, 1]);
+  const best = await A.pickBest(h.mgr.profiles, h.mgr, { services: h.urls, top: 10 });
+  assert.equal(best.profile.id, 'b');                                     // 2/2 services at 60 ms beats 1/2 at 20 ms
+  assert.deepEqual(best.ranked.map((r) => r.profile.id), ['b', 'a', 'd']);
+  assert.equal(best.ok, 2); assert.equal(best.total, 2);
+  assert.ok(!h.stats.cores.includes('c'), 'dead server never gets a core');
+  assert.equal((await A.pickBest(h.mgr.profiles, h.mgr, { services: h.urls, skipIds: ['b'] })).profile.id, 'a');
+  assert.equal(await A.pickBest([], h.mgr, {}), null);
+  h.close();
+});
+test('auto select: top-N limits how many servers get a full service check', async () => {
+  const h = await harness();
+  h.mk('a', 10); h.mk('b', 20); h.mk('c', 30); h.mk('d', 40);
+  await A.pickBest(h.mgr.profiles, h.mgr, { services: h.urls, top: 2 });
+  assert.deepEqual([...h.stats.cores].sort(), ['a', 'b']);
+  h.close();
+});
+test('memory: stored list is best-first, only well-working servers', async () => {
+  const h = await harness();
+  h.mk('a', 20, [1]); h.mk('b', 60); h.mk('d', 30, [0, 1]);
+  const best = await A.pickBest(h.mgr.profiles, h.mgr, { services: h.urls });
+  const mem = A.toMemory(best.ranked, h.urls);
+  assert.deepEqual(mem.list.map((e) => e.id), ['b', 'a']);               // d opened nothing → not remembered
+  assert.equal(mem.servicesKey, A.servicesKey(h.urls));
+  h.close();
+});
+test('memory: next launch re-checks only the remembered best; falls to #2, #3 … and finally gives up', async () => {
+  const h = await harness();
+  const [a, b, c] = [h.mk('a', 20), h.mk('b', 40), h.mk('c', 60)];
+  const mem = A.toMemory([a, b, c].map((p, i) => ({ profile: p, ok: 2, total: 2, ms: 100 + i, tcp: p._tcp, score: 50 + i })), h.urls);
+  const items = () => A.resolveMemory(mem, h.mgr.profiles, { services: h.urls });
+  // 1) the best still works → only it is checked, nothing else is touched
+  let r = await A.pickFromMemory(items(), h.mgr, { services: h.urls });
+  assert.equal(r.profile.id, 'a'); assert.equal(r.rank, 1); assert.deepEqual(h.stats.cores, ['a']); assert.deepEqual(h.stats.tcp, ['a']);
+  // 2) #1 lost most services → #2 is taken
+  a._deny = [0, 1]; h.stats.cores.length = 0;
+  r = await A.pickFromMemory(items(), h.mgr, { services: h.urls });
+  assert.equal(r.profile.id, 'b'); assert.equal(r.rank, 2); assert.deepEqual(h.stats.cores, ['a', 'b']);
+  // 3) #1 unreachable, #2 half-broken (1/2 < 80 %) → #3
+  a._tcp = -1; b._deny = [1];
+  r = await A.pickFromMemory(items(), h.mgr, { services: h.urls });
+  assert.equal(r.profile.id, 'c'); assert.equal(r.rank, 3);
+  // 4) everything broke → null (the caller does a full scan)
+  c._tcp = -1; b._tcp = -1;
+  assert.equal(await A.pickFromMemory(items(), h.mgr, { services: h.urls }), null);
+  h.close();
+});
+test('memory: stale, different services, excluded servers and changed ids', () => {
+  const urls = ['http://x/'], p = (id, server) => ({ id, server, port: 443 });
+  const mem = { at: Date.now(), servicesKey: A.servicesKey(urls), list: [{ id: 'old-id', server: 's1', port: 443 }, { id: 'p2', server: 's2', port: 443 }, { id: 'p3', server: 's3', port: 443 }] };
+  const live = [p('new-id', 's1'), p('p2', 's2')];                       // s3 was excluded by the user, s1 got a new id
+  assert.deepEqual(A.resolveMemory(mem, live, { services: urls }).map((x) => x.profile.id), ['new-id', 'p2']);
+  assert.deepEqual(A.resolveMemory(mem, live, { services: urls, skipIds: ['new-id'] }).map((x) => x.profile.id), ['p2']);
+  assert.deepEqual(A.resolveMemory(mem, live, { services: ['http://other/'] }), []);                     // other yardstick
+  assert.deepEqual(A.resolveMemory({ ...mem, at: Date.now() - 15 * 864e5 }, live, { services: urls }), []); // older than 14 days
+  assert.deepEqual(A.resolveMemory(null, live, { services: urls }), []);
+});
+test('worthSwitching: more services wins, otherwise needs a clear latency gain', () => {
+  const c = (ok, ms) => ({ ok, total: 6, ms });
+  assert.equal(A.worthSwitching(c(5, 200), c(6, 400)), true);            // opens one more service
+  assert.equal(A.worthSwitching(c(6, 200), c(5, 50)), false);            // never trade availability for speed
+  assert.equal(A.worthSwitching(c(6, 200), c(6, 190)), false);           // no flapping on noise
+  assert.equal(A.worthSwitching(c(6, 300), c(6, 100)), true);
+  assert.equal(A.worthSwitching(c(0, -1), c(2, 900)), true);             // current is dead
+});
+test('process rules only reach the core when allowed (avoids "Unables to find local process name")', () => {
+  const p = L.parse('vless://u@example.com:443?security=tls#n');
+  const custom = { apps: [{ process: 'chrome.exe', action: 'direct' }] };
+  const has = (c) => c.routing.rules.some((r) => r.process);
+  assert.equal(has(X.buildFull(p, { custom })), false);
+  assert.equal(has(X.buildFull(p, { custom, processRules: true })), true);
 });

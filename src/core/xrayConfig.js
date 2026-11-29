@@ -130,7 +130,7 @@ function splitEntries(entries) {
   return { domain: [...new Set(domain)], ip: [...new Set(ip)] };
 }
 
-function customRules(custom, rules) {
+function customRules(custom, opts, rules) {
   const out = [];
   for (const [key, outboundTag] of [['block', BLOCK], ['direct', DIRECT], ['proxy', PROXY]]) {
     const { domain, ip } = splitEntries(custom && custom[key]);
@@ -138,7 +138,9 @@ function customRules(custom, rules) {
     if (ip.length) out.push({ type: 'field', ip, outboundTag });
   }
   // Per-process rules (Windows/Linux builds of the core): { process: ['chrome.exe'], action: 'direct'|'proxy'|'block' }
-  for (const r of (custom && custom.apps) || []) {
+  // Needs a core that may look up process names: on Windows only when elevated (otherwise it logs
+  // "Unables to find local process name: Access is denied" for every connection), so the caller opts in.
+  for (const r of (opts && opts.processRules ? (custom && custom.apps) || [] : [])) {
     if (r.process && r.action) out.push({ type: 'field', process: [r.process], outboundTag: r.action === 'block' ? BLOCK : r.action });
   }
   return out.concat(rules || []);
@@ -148,7 +150,7 @@ function routing(mode, custom, opts) {
   const rules = [];
   rules.push({ type: 'field', inboundTag: ['api'], outboundTag: 'api' });
   rules.push({ type: 'field', protocol: ['bittorrent'], outboundTag: opts.blockTorrent ? BLOCK : PROXY });
-  rules.push(...customRules(custom));
+  rules.push(...customRules(custom, opts));
   if (opts.bypassLan !== false) {
     rules.push({ type: 'field', ip: ['geoip:private'], outboundTag: DIRECT });
     rules.push({ type: 'field', domain: ['full:localhost', 'domain:local', 'domain:lan'], outboundTag: DIRECT });

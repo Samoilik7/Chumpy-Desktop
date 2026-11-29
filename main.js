@@ -34,6 +34,14 @@ let lastSample = null, busy = Promise.resolve();
 let adminNow = false, pendingUpdate = null, pingCancel = false, pingRunning = false;
 const S = () => store.settings;
 
+// Elevated restart: the new copy is started while the old one is still alive (so UAC failures are visible),
+// then waits here until the old pid is gone and only after that asks for the single-instance lock.
+const waitPidArg = process.argv.find((a) => a.startsWith('--wait-pid='));
+if (waitPidArg) {
+  const pid = Number(waitPidArg.split('=')[1]), t0 = Date.now(), nap = new Int32Array(new SharedArrayBuffer(4));
+  while (Date.now() - t0 < 15000) { try { process.kill(pid, 0); } catch { break; } Atomics.wait(nap, 0, 0, 150); }
+}
+
 // ---- single instance + chumpy:// deep links ------------------------------------------------
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 if (process.defaultApp && process.argv.length >= 2) app.setAsDefaultProtocolClient('chumpy', process.execPath, [path.resolve(process.argv[1])]);
@@ -50,27 +58,55 @@ const serial = (fn) => { const r = busy.then(fn, fn); busy = r.catch(() => {}); 
 const sel = () => store.data.profiles.find((p) => p.id === store.data.selected) || null;
 const pool = () => store.data.profiles.filter((p) => !p.autoExcluded);
 const visible = () => !!(win && !win.isDestroyed() && win.isVisible() && !win.isMinimized());
+const processRulesOk = () => process.platform !== 'win32' || adminNow;
+const memorySummary = () => { const m = store.data.autoMemory; return m && m.list && m.list.length ? { at: m.at, count: m.list.length, top: m.list.slice(0, 3).map((e) => e.name), stale: m.servicesKey !== Auto.servicesKey(S().autoServices) } : null; };
 const firstId = () => (store.data.profiles[0] ? store.data.profiles[0].id : null);
 
 function snapshot() {
   return {
     profiles: store.data.profiles, subscriptions: store.data.subscriptions, selected: store.data.selected,
-    settings: store.settings, custom: store.data.custom, traffic: store.data.traffic, status,
-    env: { platform: process.platform, version: app.getVersion(), hasCore: xray.hasCore(), tunSupported: Tun.supported(), isAdmin: adminNow, systemDark: nativeTheme.shouldUseDarkColors, restartForEco: (!!S().eco) !== gpuOffAtStart },
+    settings: store.settings, memory: memorySummary(), custom: store.data.custom, traffic: store.data.traffic, status,
+    env: { platform: process.platform, version: app.getVersion(), hasCore: xray.hasCore(), tunSupported: Tun.supported(), isAdmin: adminNow, processRules: processRulesOk(), systemDark: nativeTheme.shouldUseDarkColors, restartForEco: (!!S().eco) !== gpuOffAtStart },
   };
 }
 const pushState = () => send('state', snapshot());
 function setStatus(state, error = '') { status = { state, error, since: Date.now() }; updateTray(); send('status', status); }
 
 // ---- connection -----------------------------------------------------------------------------
+/**
+ * Choose a server for "lazy mode".
+ *  - memory first: the servers that tested best last time are re-checked one by one, best first;
+ *    the first that still works well wins (no full scan);
+ *  - full scan only when there is no memory, it is stale, or every remembered server failed (or `force`).
+ */
 async function autoPick(opts = {}) {
   const cands = pool();
   if (!cands.length) throw new Error('NO_POOL');
-  const best = await Auto.pickBest(cands, xray, { testUrl: S().testUrl, skipId: opts.skipId, onProgress: (done, total) => send('autoProgress', { done, total }) });
-  send('autoProgress', null);
+  const services = S().autoServices || [], skipIds = opts.skipIds || [];
+  const note = (phase, done, total) => send('autoProgress', { phase, done, total });
+  let best = null, source = 'scan';
+  try {
+    if (!opts.force) {
+      const items = Auto.resolveMemory(store.data.autoMemory, cands, { services, skipIds });
+      if (items.length) {
+        best = await Auto.pickFromMemory(items, xray, { services, testUrl: S().testUrl, onTry: (i, n) => note('memory', i, n) });
+        if (best) { source = 'memory'; refreshMemoryEntry(best); }
+      }
+    }
+    if (!best) {
+      best = await Auto.pickBest(cands, xray, { services, top: S().autoTop, testUrl: S().testUrl, skipIds, onProgress: note });
+      if (best && best.ranked) { store.data.autoMemory = Auto.toMemory(best.ranked, services); store.save(); }
+    }
+  } finally { send('autoProgress', null); }
   if (!best) throw new Error('NO_ALIVE');
   store.data.selected = best.profile.id; store.save();
-  return best;
+  return { ...best, source };
+}
+/** A remembered server passed its re-check: store the fresh numbers, keep the rank order. */
+function refreshMemoryEntry(v) {
+  const m = store.data.autoMemory; if (!m) return;
+  const e = m.list.find((x) => x.id === v.profile.id || (x.server === v.profile.server && x.port === v.profile.port));
+  if (e) { Object.assign(e, { id: v.profile.id, ok: v.ok, total: v.total, ms: v.ms, tcp: v.tcp, score: Math.round(v.score || 0), checkedAt: Date.now() }); store.save(); }
 }
 
 async function doConnect() {
@@ -82,7 +118,8 @@ async function doConnect() {
     const p = sel();
     if (!p) throw new Error('Pick a server first');
     let opts = { mode: s.routing, tun, socksPort: s.socksPort, httpPort: s.httpPort, apiPort: s.apiPort, allowLan: s.allowLan,
-      custom: store.data.custom, dns: s.dns, bypassLan: s.bypassLan, blockTorrent: s.blockTorrent, logLevel: s.eco ? 'error' : s.logLevel };
+      custom: store.data.custom, dns: s.dns, bypassLan: s.bypassLan, blockTorrent: s.blockTorrent, logLevel: s.eco ? 'error' : s.logLevel, processRules: processRulesOk() };
+    if ((store.data.custom.apps || []).length && !opts.processRules) send('log', { t: Date.now(), line: '[Chumpy] Per-application rules are skipped: Windows only lets the core look up process names when Chumpy runs as administrator.' });
     if (tun) opts = { ...opts, bindInterface: (await Tun.defaultRoute()).alias, tunName: 'chumpy0' };
     xray.eco = !!s.eco;
     await xray.start(X.buildFull(p, opts), s.socksPort);
@@ -123,8 +160,12 @@ async function pollStats() {
   lastSample = { t: now, v: t };
 }
 
-// ---- auto mode: health check, failover, periodic re-pick ------------------------------------------
-const health = { fails: 0, lastPick: Date.now() };
+// ---- auto mode: health check and failover ---------------------------------------------------------------
+// Every 30 s a cheap request goes through the live tunnel. Two failures in a row → next server from memory.
+// Every `autoInterval` minutes the CURRENT server is measured against the services; only if it clearly got
+// worse than when it was remembered do we look at the next remembered servers (never a full rescan).
+const health = { fails: 0, lastCheck: Date.now() };
+let busyPick = false;
 setInterval(async () => {
   const s = S();
   if (!s.autoSelect || status.state !== 'up' || busyPick) return;
@@ -133,20 +174,33 @@ setInterval(async () => {
   health.fails = ok ? 0 : health.fails + 1;
   if (!ok && s.autoFailover && health.fails >= 2) return switchServer('failover', sel());
   const every = (s.autoInterval || 0) * (s.eco ? 3 : 1) * 60000;
-  if (ok && every && Date.now() - health.lastPick > every) switchServer('better', sel(), r.ttfbMs);
+  if (ok && every && Date.now() - health.lastCheck > every) switchServer('better', sel());
 }, 30000);
 
-let busyPick = false;
-async function switchServer(reason, current, currentMs = -1) {
-  if (busyPick || pool().length < 2) { health.lastPick = Date.now(); return; }
+async function switchServer(reason, current) {
+  if (busyPick || !current) return;
   busyPick = true;
+  const services = S().autoServices || [];
   try {
-    const best = await Auto.pickBest(pool(), xray, { testUrl: S().testUrl, skipId: current && current.id });
-    health.lastPick = Date.now(); health.fails = 0;
-    if (!best || best.profile.id === (current && current.id)) return;
-    if (reason === 'better' && !Auto.worthSwitching(currentMs, best.ms)) return;
-    store.data.selected = best.profile.id; store.save();
-    send('autoSwitched', { reason, to: best.profile.remarks || best.profile.server, ms: best.ms, from: current ? (current.remarks || current.server) : '' });
+    let next = null;
+    if (reason === 'failover') {
+      next = await autoPick({ skipIds: [current.id] });                      // memory → next best, scan only if all fail
+    } else {
+      health.lastCheck = Date.now();
+      const items = Auto.resolveMemory(store.data.autoMemory, pool(), { services, skipIds: [current.id] });
+      const base = (store.data.autoMemory && store.data.autoMemory.list.find((e) => e.id === current.id)) || null;
+      if (!items.length || !base || !services.length) return;
+      const cur = await Auto.evaluateLive(services, S().socksPort);
+      const degraded = cur.ok < cur.total * 0.8 || (base.ms > 0 && cur.ms > base.ms * 2.5 && cur.ms - base.ms > 300);
+      if (!degraded) return;
+      for (const it of items.slice(0, 3)) {                                  // a few remembered candidates, best first
+        const v = await Auto.verify(it.profile, xray, { services, testUrl: S().testUrl });
+        if (v.pass && Auto.worthSwitching(cur, v)) { next = v; refreshMemoryEntry(v); store.data.selected = v.profile.id; store.save(); break; }
+      }
+    }
+    health.fails = 0;
+    if (!next || next.profile.id === current.id) return;
+    send('autoSwitched', { reason, to: next.profile.remarks || next.profile.server, from: current.remarks || current.server });
     await reconnect(); pushState();
   } catch { /* try again on the next tick */ } finally { busyPick = false; }
 }
@@ -318,7 +372,8 @@ handle('removeProfile', (id) => { store.data.profiles = store.data.profiles.filt
 handle('ping', (ids, kind) => ping(ids, kind));
 handle('cancelPing', () => { pingCancel = true; });
 handle('setExcluded', (ids, excluded) => { const set = new Set(ids); for (const p of store.data.profiles) if (set.has(p.id)) p.autoExcluded = !!excluded; store.save(); pushState(); });
-handle('autoPickNow', async () => { const best = await autoPick(); if (status.state === 'up') await reconnect(); pushState(); return { name: best.profile.remarks || best.profile.server, ms: best.ms }; });
+handle('autoPickNow', async (force) => { const b = await autoPick({ force: !!force }); if (status.state === 'up') await reconnect(); pushState(); return { name: b.profile.remarks || b.profile.server, ms: b.ms, ok: b.ok, total: b.total, source: b.source, rank: b.rank }; });
+handle('autoForget', () => { store.data.autoMemory = null; store.save(); pushState(); });
 handle('testService', (url) => testService(url));
 handle('copyLink', (id) => { const p = store.data.profiles.find((x) => x.id === id); if (!p || !p.sourceLink) throw new Error('This server has no share link'); clipboard.writeText(p.sourceLink); });
 handle('openExternal', (url) => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); });
@@ -361,7 +416,13 @@ handle('importFile', async () => {
   if (r.canceled) return null; return importText(fs.readFileSync(r.filePaths[0], 'utf8'));
 });
 handle('isAdmin', () => adminNow);
-handle('relaunchAdmin', async () => { await disconnect().catch(() => {}); WinAdmin.relaunchElevated(app, S().autoConnect ? [] : ['--reconnect-if-tun']); quitting = true; store.flush(); setTimeout(() => app.exit(0), 200); });
+handle('relaunchAdmin', async () => {
+  // Start the elevated copy FIRST and only quit once Windows confirms it launched (UAC accepted).
+  // Declined or failed → we stay open and the renderer shows why, instead of closing into nothing.
+  try { await WinAdmin.relaunchElevated(app, ['--reconnect-if-tun']); }
+  catch (e) { throw new Error(e.message === 'UAC_DECLINED' ? 'UAC_DECLINED' : 'Could not start as administrator: ' + e.message); }
+  await disconnect().catch(() => {}); quitting = true; store.flush(); setTimeout(() => app.exit(0), 100);
+});
 handle('createShortcut', () => WinAdmin.createAdminShortcuts(app, shell));
 handle('restart', async () => { const wasUp = status.state === 'up'; await disconnect().catch(() => {}); store.flush(); app.relaunch({ args: process.argv.slice(1).filter((a) => !a.startsWith('--reconnect')).concat(wasUp ? ['--reconnect'] : []) }); quitting = true; app.exit(0); });
 handle('checkUpdate', async () => { const u = await checkUpdate(true); return u ? { version: u.version } : null; });
@@ -380,7 +441,18 @@ app.whenReady().then(async () => {
   const own = path.join(userData, 'core'); // a user-supplied core wins over the bundled one
   xray = new XrayManager({ coreDir: fs.existsSync(path.join(own, process.platform === 'win32' ? 'xray.exe' : 'xray')) ? own : res('core'), geoDir: isDev ? res() : res('geo'), workDir: path.join(userData, 'run') });
   xray.eco = !!S().eco;
-  xray.on('log', (l) => send('log', { t: Date.now(), line: l }));
+  const dedupe = { key: '', n: 0, t: 0 };
+  xray.on('log', (l) => {
+    const key = l.replace(/^\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d(\.\d+)?\s*/, '');            // the same message with a different timestamp
+    if (key === dedupe.key) {
+      dedupe.n++;
+      if (Date.now() - dedupe.t > 5000) { send('log', { t: Date.now(), line: `  ↑ the line above repeated ${dedupe.n} more time(s)` }); dedupe.n = 0; dedupe.t = Date.now(); }
+      return;
+    }
+    if (dedupe.n) send('log', { t: Date.now(), line: `  ↑ the line above repeated ${dedupe.n} more time(s)` });
+    Object.assign(dedupe, { key, n: 0, t: Date.now() });
+    send('log', { t: Date.now(), line: l });
+  });
   xray.on('crashed', async (code, tail) => { await Tun.down().catch(() => {}); await SysProxy.clear().catch(() => {}); setStatus('down', `The core stopped unexpectedly (code ${code}).\n${tail}`); });
 
   adminNow = await WinAdmin.isAdmin();

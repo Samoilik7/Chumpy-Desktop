@@ -30,6 +30,7 @@ const history = [];              // [{up, down}] last 120 s
 let session = { up: 0, down: 0 };
 let pinging = new Set();
 let serverFilter = '', countryFilter = '';
+let flagsOpen = false, autoAdvOpen = false;
 let autoProgress = null, pingProgress = null, testResults = {}, resortTimer = null;
 const openGroups = new Set(['manual']);
 let groupsSeeded = false;
@@ -55,7 +56,9 @@ const flagEmoji = (c) => String.fromCodePoint(...[...c].map((x) => 0x1F1E6 + x.c
 let _dn = null, _dnLang = '';
 const countryName = (c) => { try { if (_dnLang !== LANG) { _dn = new Intl.DisplayNames([LANG], { type: 'region' }); _dnLang = LANG; } return _dn.of(c) || c; } catch { return c; } };
 const poolCount = () => S.profiles.filter((p) => !p.autoExcluded).length;
-function friendly(e) { const m = (e && e.message) || String(e); return m === 'NO_POOL' ? t('no_pool') : m === 'NO_ALIVE' ? t('no_alive') : m; }
+function friendly(e) { const m = (e && e.message) || String(e); return m === 'NO_POOL' ? t('no_pool') : m === 'NO_ALIVE' ? t('no_alive') : m === 'UAC_DECLINED' ? t('uac_declined') : m; }
+const autoText = (p) => (!p ? t('st_' + S.status.state) : p.phase === 'memory' ? t('auto_mem_check', { d: p.done, t: p.total }) : p.phase === 'services' ? t('auto_checking', { d: p.done, t: p.total }) : t('auto_picking', { d: p.done, t: p.total }));
+const pickMsg = (r) => (!r.total ? t('auto_picked', { n: r.name, ms: r.ms }) : r.source === 'memory' ? t('auto_picked_mem', { n: r.name, r: r.rank, ok: r.ok, t: r.total, ms: r.ms }) : t('auto_picked_scan', { n: r.name, ok: r.ok, t: r.total, ms: r.ms }));
 /** Dead / untested servers always sink to the bottom, whatever the direction. */
 function sortProfiles(list) {
   const { sortKey: k, sortDir: d } = S.settings; if (k === 'default') return list;
@@ -142,7 +145,7 @@ function pageHome() {
   const today = S.traffic[new Date().toISOString().slice(0, 10)] || { up: 0, down: 0 };
   const modeHint = { proxy: t('mode_hint_proxy'), tun: t('mode_hint_tun'), manual: t('mode_hint_manual') }[s.mode];
   const err = S.status.error;
-  const stateText = autoProgress ? t('auto_picking', { d: autoProgress.done, t: autoProgress.total }) : t('st_' + st);
+  const stateText = autoText(autoProgress);
 
   return h('div', { class: 'page' },
     !S.env.hasCore && h('div', { class: 'banner err' }, icon('error'), h('div', null, t('no_core'))),
@@ -210,31 +213,56 @@ function groupCard(key, titleText, logoEl, profiles, sub) {
     h('div', { class: 'group-list', style: { paddingBottom: '6px', display: open ? 'block' : 'none' } }, list.map(srvRow)));
 }
 function autoPanel() {
-  const s = S.settings, n = poolCount();
+  const s = S.settings, n = poolCount(), mem = S.memory;
   const card = h('div', { class: 'card autocard', style: { marginBottom: '14px' } },
     h('div', { class: 'row' }, h('div', { style: { color: 'var(--primary)' } }, icon('renew', 28)),
       h('div', { class: 'grow' }, h('div', { style: { fontWeight: 700, fontSize: '16px' } }, t('auto_title')), h('div', { class: 'small muted' }, t('auto_desc'))),
       toggle(s.autoSelect, (v) => setS({ autoSelect: v }))));
   if (!s.autoSelect) return card;
   const dead = S.profiles.filter((p) => p.ping != null && p.ping < 0 && !p.autoExcluded);
+  const services = allServices(), chosen = new Set(s.autoServices || []);
   card.append(
     h('div', { class: 'chips' }, h('span', { class: 'chip on' }, t('auto_pool', { n, m: S.profiles.length })),
-      h('button', { class: 'btn sm', onclick: () => run(() => api.autoPickNow(), (r) => t('auto_picked', { n: r.name, ms: r.ms })) }, icon('speed-normal', 18), t('auto_now')),
+      h('button', { class: 'btn sm', onclick: () => run(() => api.autoPickNow(false), pickMsg) }, icon('speed-normal', 18), t('auto_now')),
+      h('button', { class: 'btn tonal sm', onclick: () => run(() => api.autoPickNow(true), pickMsg) }, icon('renew', 18), t('auto_rescan')),
       dead.length > 0 && h('button', { class: 'btn tonal sm', onclick: () => run(() => api.setExcluded(dead.map((p) => p.id), true)) }, t('auto_excl_dead') + ` (${dead.length})`),
       h('button', { class: 'btn tonal sm', onclick: () => run(() => api.setExcluded(S.profiles.map((p) => p.id), false)) }, t('auto_incl_all')),
       h('button', { class: 'btn tonal sm', onclick: () => run(() => api.setExcluded(S.profiles.map((p) => p.id), true)) }, t('auto_excl_all'))),
-    h('div', { class: 'setting', style: { marginTop: '8px' } }, h('div', { class: 'grow t' }, t('auto_interval')),
+    h('div', { class: 'memline' + (mem && mem.stale ? ' warn' : '') }, icon('database', 18),
+      h('span', { class: 'grow' }, !mem ? t('auto_mem_none', { n: 10 }) : mem.stale ? t('auto_mem_stale') : t('auto_mem', { n: mem.count, top: mem.top[0], ago: fmtAgo(mem.at) })),
+      mem && h('button', { class: 'btn text sm', onclick: () => run(() => api.autoForget()) }, t('auto_forget'))),
+    h('div', { class: 'row', style: { marginTop: '6px' } }, h('button', { class: 'btn text sm', 'aria-expanded': autoAdvOpen, onclick: () => { autoAdvOpen = !autoAdvOpen; render(); } }, t('auto_params'), h('span', { class: 'chev-s', style: { transform: autoAdvOpen ? 'rotate(90deg)' : '' } }, icon('chevron-right', 18)))),
+    h('div', { class: 'collapse' + (autoAdvOpen ? ' open' : '') }, h('div', { class: 'inner' },
+    h('div', { class: 'setting', style: { marginTop: '8px', display: 'block' } }, h('div', { class: 't' }, t('auto_services')), h('div', { class: 'd', style: { marginBottom: '8px' } }, t('auto_services_d')),
+      h('div', { class: 'flags', style: { marginBottom: 0 } }, services.map((svc) => h('button', { class: 'fchip' + (chosen.has(svc.url) ? ' on' : ''), style: { paddingLeft: '12px' },
+        onclick: () => setS({ autoServices: chosen.has(svc.url) ? [...chosen].filter((u) => u !== svc.url) : [...chosen, svc.url] }) }, svc.name)))),
+    h('div', { class: 'setting' }, h('div', { class: 'grow t' }, t('auto_top')), seg([[5, '5'], [10, '10'], [20, '20']], s.autoTop, (v) => setS({ autoTop: v }))),
+    h('div', { class: 'setting' }, h('div', { class: 'grow t' }, t('auto_interval')),
       seg([[0, t('auto_never')], [5, t('auto_min', { n: 5 })], [10, t('auto_min', { n: 10 })], [30, t('auto_min', { n: 30 })]], s.autoInterval, (v) => setS({ autoInterval: v }))),
-    setting(t('auto_failover'), t('auto_failover_d'), toggle(s.autoFailover, (v) => setS({ autoFailover: v }))));
+    setting(t('auto_failover'), t('auto_failover_d'), toggle(s.autoFailover, (v) => setS({ autoFailover: v }))))));
   return card;
 }
-function flagChips() {
+function countryCounts() {
   const m = new Map();
   for (const p of S.profiles) { const c = flagCode(p.remarks); if (c) m.set(c, (m.get(c) || 0) + 1); }
-  if (m.size < 2) return null;
+  return m;
+}
+/** One compact button instead of a wall of flags; the list slides out only when asked for. */
+function countryButton() {
+  const m = countryCounts(); if (m.size < 2) return null;
+  return h('div', { class: 'row gap' },
+    countryFilter && h('button', { class: 'icon-btn sm', title: t('all'), onclick: () => { countryFilter = ''; render(); } }, icon('close', 18)),
+    h('button', { class: 'btn tonal sm', 'aria-expanded': flagsOpen, onclick: () => { flagsOpen = !flagsOpen; render(); } },
+      countryFilter ? [h('span', { class: 'f' }, flagEmoji(countryFilter)), countryName(countryFilter)] : [icon('public', 18), t('countries') + ` (${m.size})`],
+      h('span', { class: 'chev-s', style: { transform: flagsOpen ? 'rotate(90deg)' : '' } }, icon('chevron-right', 18))));
+}
+function countryPanel() {
+  const m = countryCounts(); if (m.size < 2) return null;
   const list = [...m].sort((a, b) => countryName(a[0]).localeCompare(countryName(b[0]), LANG));
-  return h('div', { class: 'flags' }, h('button', { class: 'fchip' + (!countryFilter ? ' on' : ''), onclick: () => { countryFilter = ''; render(); } }, t('all')),
-    list.map(([c, n]) => h('button', { class: 'fchip' + (countryFilter === c ? ' on' : ''), title: countryName(c), onclick: () => { countryFilter = countryFilter === c ? '' : c; render(); } }, h('span', { class: 'f' }, flagEmoji(c)), n)));
+  const pick = (c) => { countryFilter = c; flagsOpen = false; render(); };
+  return h('div', { class: 'collapse' + (flagsOpen ? ' open' : '') }, h('div', { class: 'inner' }, h('div', { class: 'flags' },
+    h('button', { class: 'fchip' + (!countryFilter ? ' on' : ''), onclick: () => pick('') }, t('all')),
+    list.map(([c, n]) => h('button', { class: 'fchip' + (countryFilter === c ? ' on' : ''), onclick: () => pick(countryFilter === c ? '' : c) }, h('span', { class: 'f' }, flagEmoji(c)), countryName(c), ' ', n)))));
 }
 function pageServers() {
   if (!groupsSeeded) { groupsSeeded = true; const cur = sel(); openGroups.add(cur && cur.subscriptionId ? 'sub:' + cur.subscriptionId : 'manual'); }
@@ -258,8 +286,8 @@ function pageServers() {
         h('button', { class: 'icon-btn sm', title: t('stop'), onclick: () => api.cancelPing() }, icon('close', 18)))),
     h('div', { class: 'row wrap gap', style: { marginBottom: '12px' } }, h('span', { class: 'small muted', style: { fontWeight: 700 } }, t('srt_label')),
       seg([['default', t('srt_default')], ['ping', t('srt_ping')], ['name', t('srt_name')], ['country', t('srt_country')]], s.sortKey, (k) => setS({ sortKey: k })),
-      s.sortKey !== 'default' && h('button', { class: 'icon-btn sm', style: { transform: s.sortDir === 'desc' ? 'scaleY(-1)' : '' }, title: s.sortDir === 'desc' ? 'Z → A' : 'A → Z', onclick: () => setS({ sortDir: s.sortDir === 'asc' ? 'desc' : 'asc' }) }, icon('sort', 20))),
-    flagChips(),
+      s.sortKey !== 'default' && h('button', { class: 'icon-btn sm', style: { transform: s.sortDir === 'desc' ? 'scaleY(-1)' : '' }, title: s.sortDir === 'desc' ? 'Z → A' : 'A → Z', onclick: () => setS({ sortDir: s.sortDir === 'asc' ? 'desc' : 'asc' }) }, icon('sort', 20)), h('span', { class: 'grow' }), countryButton()),
+    countryPanel(),
     shown.length ? shown : h('div', { class: 'empty' }, icon('servers'), h('div', { style: { fontWeight: 700, fontSize: '18px' } }, t('no_servers')), h('div', null, t('no_servers_hint'))));
 }
 async function pasteImport() { const r = await run(() => api.importClipboard()); if (r) r.total ? toast(t('imported', { n: r.added })) : toast(t('nothing_found'), true); }
@@ -373,6 +401,7 @@ function pageRouting() {
   const actSel = h('select', { class: 'num', style: { width: 'auto', background: 'var(--surface-2)', border: 0, borderRadius: '12px', padding: '0 10px', height: '36px' } }, ['direct', 'proxy', 'block'].map((a) => h('option', { value: a }, t(a === 'direct' ? 'l_direct' : a === 'proxy' ? 'l_proxy' : 'l_block'))));
   const addApp = () => { const v = procIn.value.trim(); if (!v) return; S.custom.apps = [...apps, { process: v, action: actSel.value }]; run(() => api.setCustom(S.custom)).then(render); };
   return h('div', { class: 'page' }, h('h1', null, t('routing_t')),
+    S.env.platform === 'win32' && !S.env.processRules && apps.length > 0 && h('div', { class: 'banner' }, icon('info'), h('div', { class: 'grow' }, t('apps_need_admin'), h('div', { class: 'row gap', style: { marginTop: '10px' } }, h('button', { class: 'btn sm', onclick: () => run(() => api.relaunchAdmin()) }, t('admin_restart'))))),
     h('div', { class: 'card' }, h('div', { style: { fontWeight: 600 } }, t('region')), h('div', { class: 'small muted', style: { marginBottom: '10px' } }, t('region_hint')),
       h('div', { class: 'row wrap gap' }, REGIONS.map((r) => h('button', { class: 'chip' + (S.settings.routing === r ? ' on' : ''), style: { height: '34px', padding: '0 16px', fontSize: '13px', borderRadius: '17px' }, onclick: () => setS({ routing: r }) }, t('r_' + r)))),
       setting(t('bypass_lan'), t('bypass_lan_d'), toggle(S.settings.bypassLan, (v) => setS({ bypassLan: v }))),
@@ -573,7 +602,7 @@ api.onPingProgress((p) => {
   if (el) { el.style.display = p ? 'inline-flex' : 'none'; if (p) setText('ping-prog-t', t('testing_n', { d: p.done, t: p.total })); }
   if (!p) { clearTimeout(resortTimer); resortTimer = null; resortDom(); if (page === 'servers') render(); }
 });
-api.onAutoProgress((p) => { autoProgress = p; if (page === 'home') setText('state-text', p ? t('auto_picking', { d: p.done, t: p.total }) : t('st_' + S.status.state)); });
+api.onAutoProgress((p) => { autoProgress = p; if (page === 'home') setText('state-text', autoText(p)); });
 api.onAutoSwitched((e) => { testResults = {}; toast(t('auto_switched', { to: e.to, r: t('r_' + e.reason) })); });
 api.onUpdate((u) => updateDialog(u));
 api.onUpdateProgress((f) => { const b = document.getElementById('upd-bar'); if (b) b.style.width = Math.round(f * 100) + '%'; setText('upd-pct', t('upd_dl', { p: Math.round(f * 100) })); });

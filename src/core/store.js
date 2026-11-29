@@ -16,7 +16,8 @@ const DEFAULT_SETTINGS = {
   testUrl: 'https://www.gstatic.com/generate_204', logLevel: 'warning',
   happCompat: false, autoUpdateSubs: true,
   // lazy mode, low power, updates, lists
-  autoSelect: false, autoInterval: 10, autoFailover: true, eco: false, autoCheckUpdates: true, skippedVersion: '',
+  autoSelect: false, autoTop: 10, autoInterval: 10,
+  autoServices: ['https://www.youtube.com/generate_204', 'https://www.google.com/generate_204', 'https://web.telegram.org/', 'https://discord.com/api/v9/gateway', 'https://chatgpt.com/', 'https://www.instagram.com/'], autoFailover: true, eco: false, autoCheckUpdates: true, skippedVersion: '',
   sortKey: 'default', sortDir: 'asc', customTests: [],
   // desktop
   autoStart: false, startMinimized: false, autoConnect: false, closeToTray: true, hotkey: 'CommandOrControl+Shift+C',
@@ -25,7 +26,7 @@ const DEFAULT_SETTINGS = {
 class Store {
   constructor(dir) {
     this.file = path.join(dir, 'chumpy.json');
-    this.data = { profiles: [], subscriptions: [], selected: null, settings: {}, custom: { direct: [], proxy: [], block: [], apps: [] }, traffic: {} };
+    this.data = { profiles: [], subscriptions: [], selected: null, autoMemory: null, settings: {}, custom: { direct: [], proxy: [], block: [], apps: [] }, traffic: {} };
     try { Object.assign(this.data, JSON.parse(fs.readFileSync(this.file, 'utf8'))); } catch { /* first run */ }
     this.data.settings = { ...DEFAULT_SETTINGS, ...this.data.settings };
     this.data.custom = { direct: [], proxy: [], block: [], apps: [], ...this.data.custom };

@@ -145,9 +145,9 @@ class XrayManager extends EventEmitter {
     });
   }
 
-  /** Real delay: a temporary core with one outbound; time to first byte of `url` through it. -1 = failed. */
-  async realDelay(profile, url = X.DEFAULT_TEST_URL, timeoutMs = 8000) {
-    if (!this.hasCore()) return -1;
+  /** Runs `fn(socksPort)` against a temporary core with a single outbound. Returns null when the core can't start. */
+  async withCore(profile, fn) {
+    if (!this.hasCore()) return null;
     const port = await freePort();
     const file = path.join(this.workDir, `test-${port}.json`);
     fs.mkdirSync(this.workDir, { recursive: true });
@@ -155,13 +155,18 @@ class XrayManager extends EventEmitter {
     const proc = spawn(this.exe, ['run', '-c', file], { cwd: this.coreDir, env: this._env(), windowsHide: true });
     let dead = false; proc.on('exit', () => { dead = true; }); proc.on('error', () => { dead = true; });
     try {
-      if (!(await waitPort(port, 3000, () => dead))) return -1;
-      const r = await probe(url, port, timeoutMs);
-      return r.ok && r.status < 500 ? r.ttfbMs : -1;
+      if (!(await waitPort(port, 3000, () => dead))) return null;
+      return await fn(port);
     } finally {
       try { proc.kill(); } catch { /* gone */ }
       fs.rm(file, () => {});
     }
+  }
+
+  /** Real delay: time to first byte of `url` through a temporary core. -1 = failed. */
+  async realDelay(profile, url = X.DEFAULT_TEST_URL, timeoutMs = 8000) {
+    const r = await this.withCore(profile, (port) => probe(url, port, timeoutMs));
+    return r && r.ok && r.status < 500 ? r.ttfbMs : -1;
   }
 }
 
